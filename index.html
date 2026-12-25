@@ -1,0 +1,1001 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>🎄</title>
+<meta name="claude:search" content="An ASCII art Christmas tree made of rotating 3D letters, which builds itself on a dark snowy night in a 25 second loop. Lights, ornaments, a star, gift boxes and a typed Merry Christmas greeting appear in turn, then big colorful fireworks, and Santa flies up behind the tree in a reindeer sleigh, dropping gifts. It fills the whole screen. Drag to spin the tree.">
+<meta name="description" content="글자로 만든 3D 크리스마스 트리가 눈 내리는 밤에 스스로 자라납니다.">
+<meta property="og:title" content="🎄">
+<meta property="og:description" content="글자로 만든 3D 크리스마스 트리가 눈 내리는 밤에 스스로 자라납니다.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#04060d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l9 11h-5l7 9H5l7-9H7z' fill='%2335c052'/%3E%3Cpath d='M13 22h6v8h-6z' fill='%238a5a2b'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<style>
+:root{color-scheme:dark;--sky:#04060d;--ink:#e4e4ea;--dim:#a3a7b5;--gold:#ffd75e}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--sky);color:var(--ink);font:13px/1.55 "JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+main{height:100vh;height:100dvh}
+#stage{position:relative;height:100%;overflow:hidden;touch-action:none;cursor:grab}
+#stage:active{cursor:grabbing}
+#cv{position:absolute;inset:0;width:100%;height:100%;display:block}
+#say{position:absolute;pointer-events:none}
+.hud{position:absolute;pointer-events:none;margin:0;color:var(--dim);line-height:1.4;font-variant-numeric:tabular-nums}
+#info{left:12px;bottom:8px}
+#info b{color:var(--ink);font-weight:400}
+#info span{margin-right:14px}
+#clock{right:12px;top:10px;color:var(--gold)}
+#help{position:absolute;inset:0;margin:auto;height:max-content;padding:0 28px;text-align:center;font-size:16px;line-height:1.7;opacity:0;animation:show .4s 1.5s forwards}
+@keyframes show{to{opacity:1}}
+</style>
+</head>
+<body>
+<main>
+<section id="stage" aria-label="글자로 만든 크리스마스 트리. 좌우로 끌면 돌아갑니다.">
+<canvas id="cv"></canvas>
+<canvas id="say"></canvas>
+<p id="help">🎄<br>여기서는 트리가 움직이지 않아요.<br>파일 미리보기 말고 Safari나 Chrome에서<br>링크로 열어 주세요.</p>
+<p class="hud" id="clock">t 00.00s</p>
+<p class="hud" id="info"><b id="who"></b><br><span id="rot"></span><span id="lit"></span><span id="cnt"></span></p>
+</section>
+</main>
+<script>
+{
+const HANDLE = "🎄";
+const WORD = "MERRYCHRISTMAS";
+const GREETING = "MERRY CHRISTMAS 2026";
+
+const SECS = 24.6;
+const T_SEA = [0, 1];
+const T_TRUNK = [0.6, 1.3];
+const T_TREE = [1.2, 6];
+const T_LIGHTS = [6, 10];
+const T_ORN = [6.6, 10.4];
+const T_STAR = [10.2, 11];
+const T_GIFT = [10.6, 12.6];
+const T_TEXT = [12.6, 15.6];
+const T_SLEIGH = [18.9, 22.3];
+const T_END = 24;
+
+const BULBS = 176;
+const TURNS = 6;
+const TILT = 0.16;
+const TAU = Math.PI * 2;
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const CHARS = " .,:;*+-|/\\@#%&o" + LETTERS;
+const INDEX = Object.fromEntries([...CHARS].map((c, i) => [c, i]));
+const FONT = '"JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+
+const $ = id => document.getElementById(id);
+const stage = $("stage");
+let cv = $("cv");
+const say = $("say");
+const sayCtx = say.getContext("2d");
+const openGL = () => {
+  try {
+    return cv.getContext("webgl", { alpha: false, antialias: false, depth: false });
+  } catch (e) {
+    return null;
+  }
+};
+let gl = openGL();
+let flat = null;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ramp = (t, [a, b]) => clamp((t - a) / (b - a));
+const ease = x => 1 - (1 - x) ** 3;
+const pop = x => 1 + 2.7 * (x - 1) ** 3 + 1.7 * (x - 1) ** 2;
+const mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k);
+const hash = (a, b) => {
+  let n = Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263);
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+};
+
+let W, H, CW, CH, COLS, ROWS, S, CX, Y0, DPR;
+let glyph, red, green, blue, depth, glow, blur, cells, halo, tree;
+let flakes = [];
+let spin = 0;
+let sprite = null;
+let said = "";
+let tex = {};
+let slot = {};
+
+const VERTEX = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }";
+const FRAGMENT = `
+precision highp float;
+uniform sampler2D cells, halo, atlas, sprite;
+uniform vec2 size, cell, grid;
+uniform float flying;
+const vec3 night = vec3(0.016, 0.024, 0.051);
+float ink(float id, vec2 at) {
+  return texture2D(atlas, vec2((id + at.x) / ${CHARS.length}.0, at.y)).a;
+}
+void main() {
+  vec2 p = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
+  vec2 q = p / cell;
+  vec4 d = texture2D(cells, (floor(q) + 0.5) / grid);
+  vec3 col = mix(night, d.rgb, ink(floor(d.a * 255.0 + 0.5), fract(q)));
+  col += texture2D(halo, q / grid).rgb;
+  if (flying > 0.5) {
+    vec2 f = q * 2.0;
+    vec2 n = floor(f);
+    vec4 s = texture2D(sprite, (n + 0.5) / (grid * 2.0));
+    if (s.a > 0.1) {
+      vec3 soft = mix(night, texture2D(sprite, q / grid).rgb, 0.6);
+      float id = 17.0 + floor(fract(sin(dot(n, vec2(12.99, 78.23))) * 437.58) * 25.99);
+      col = s.a > 0.43 ? mix(soft, s.rgb, ink(id, fract(f))) : soft;
+    }
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function setupGL() {
+  const program = gl.createProgram();
+  [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]].forEach(([kind, text]) => {
+    const shader = gl.createShader(kind);
+    gl.shaderSource(shader, text);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+  });
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false;
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  const a = gl.getAttribLocation(program, "a");
+  gl.enableVertexAttribArray(a);
+  gl.vertexAttribPointer(a, 2, gl.FLOAT, false, 0, 0);
+  ["size", "cell", "grid", "flying"].forEach(n => { slot[n] = gl.getUniformLocation(program, n); });
+  ["cells", "halo", "atlas", "sprite"].forEach((n, i) => {
+    tex[n] = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + i);
+    gl.bindTexture(gl.TEXTURE_2D, tex[n]);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.uniform1i(gl.getUniformLocation(program, n), i);
+  });
+  return true;
+}
+
+function setupFlat() {
+  const spare = document.createElement("canvas");
+  spare.id = "cv";
+  cv.replaceWith(spare);
+  cv = spare;
+  gl = null;
+  flat = { ctx: cv.getContext("2d") };
+}
+
+function paintFlat() {
+  const px = flat.image.data;
+  const ink = flat.ink;
+  const inkWide = CHARS.length * CW;
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const i = r * COLS + c;
+      const a = i * 4;
+      const hr = halo[a];
+      const hg = halo[a + 1];
+      const hb = halo[a + 2];
+      const left = c * CW;
+      const wide = Math.min(CW, W - left);
+      const tall = Math.min(CH, H - r * CH);
+      for (let y = 0; y < tall; y++) {
+        let o = ((r * CH + y) * W + left) * 4;
+        let from = (y * inkWide + glyph[i] * CW) * 4 + 3;
+        const half = (r * 2 + (y * 2 >= CH ? 1 : 0)) * COLS * 2 + c * 2;
+        for (let x = 0; x < wide; x++, o += 4, from += 4) {
+          const at = sprite ? (half + (x * 2 >= CW ? 1 : 0)) * 4 : 0;
+          if (sprite && sprite[at + 3] > 110) {
+            px[o] = sprite[at];
+            px[o + 1] = sprite[at + 1];
+            px[o + 2] = sprite[at + 2];
+            continue;
+          }
+          const k = ink[from] / 255;
+          px[o] = 4 + (cells[a] - 4) * k + hr;
+          px[o + 1] = 6 + (cells[a + 1] - 6) * k + hg;
+          px[o + 2] = 13 + (cells[a + 2] - 13) * k + hb;
+        }
+      }
+    }
+  }
+  flat.ctx.putImageData(flat.image, 0, 0);
+}
+
+function send(unit, w, h, data) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+}
+
+function makeAtlas() {
+  const c = document.createElement("canvas");
+  c.width = CHARS.length * CW;
+  c.height = CH;
+  const x = c.getContext("2d");
+  x.font = `800 ${CW / 0.6}px ${FONT}`;
+  x.textAlign = "center";
+  x.textBaseline = "middle";
+  x.fillStyle = "#fff";
+  [...CHARS].forEach((ch, i) => x.fillText(ch, (i + 0.5) * CW, CH * 0.53));
+  if (flat) {
+    flat.ink = x.getImageData(0, 0, c.width, CH).data;
+    return;
+  }
+  gl.activeTexture(gl.TEXTURE2);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+}
+
+function resize() {
+  const box = stage.getBoundingClientRect();
+  DPR = Math.min(window.devicePixelRatio || 1, flat ? 1 : 2);
+  W = cv.width = Math.max(1, Math.round(box.width * DPR));
+  H = cv.height = Math.max(1, Math.round(box.height * DPR));
+  const free = H - 62 * DPR;
+  S = Math.min(free / 1.45, W * 0.77);
+  CW = Math.max(4, Math.round(S / 88));
+  CH = Math.round(CW * 1.65);
+  COLS = Math.ceil(W / CW);
+  ROWS = Math.ceil(H / CH);
+  CX = W / 2;
+  Y0 = (free - S * 1.45) / 2 + S * 0.14;
+  const n = COLS * ROWS;
+  glyph = new Uint8Array(n);
+  red = new Float32Array(n);
+  green = new Float32Array(n);
+  blue = new Float32Array(n);
+  depth = new Float32Array(n);
+  glow = new Float32Array(n * 3);
+  blur = new Float32Array(n * 3);
+  cells = new Uint8ClampedArray(n * 4);
+  halo = new Uint8ClampedArray(n * 4);
+  flakes = Array.from({ length: Math.round(n / 17) }, (_, i) => {
+    const layer = i % 6 === 0 ? 2 : i % 6 < 3 ? 1 : 0;
+    return { x: hash(i, 1), y: hash(i, 2), p: hash(i, 3) * TAU, layer };
+  });
+  tree = mapTree();
+  said = "";
+  if (flat) {
+    flat.image = flat.ctx.createImageData(W, H);
+    flat.image.data.fill(255);
+  } else {
+    gl.viewport(0, 0, W, H);
+    gl.uniform2f(slot.size, W, H);
+    gl.uniform2f(slot.cell, CW, CH);
+    gl.uniform2f(slot.grid, COLS, ROWS);
+    send(3, 1, 1, new Uint8Array(4));
+  }
+  makeAtlas();
+}
+
+function put(i, ch, r, g, b, z = -9, shine = 0) {
+  glyph[i] = INDEX[ch];
+  red[i] = r;
+  green[i] = g;
+  blue[i] = b;
+  depth[i] = z;
+  glow[i * 3] = r * shine;
+  glow[i * 3 + 1] = g * shine;
+  glow[i * 3 + 2] = b * shine;
+}
+
+const GOLD = [255, 205, 95];
+const ROSE = [255, 85, 75];
+const SKY = [110, 175, 255];
+const PINK = [255, 140, 220];
+const MINT = [120, 255, 165];
+const FIREWORKS = [
+  { at: 15.5, x: 0.22, y: 0.17, size: 1.4, tint: GOLD },
+  { at: 15.8, x: 0.8, y: 0.14, size: 1.5, tint: ROSE },
+  { at: 16.2, x: 0.35, y: 0.09, size: 1.2, tint: SKY },
+  { at: 16.5, x: 0.88, y: 0.3, size: 1.2, tint: PINK },
+  { at: 16.8, x: 0.12, y: 0.3, size: 1.3, tint: MINT },
+  { at: 17.1, x: 0.66, y: 0.1, size: 1.5, tint: GOLD },
+  { at: 17.4, x: 0.2, y: 0.12, size: 1.2, tint: ROSE },
+  { at: 17.7, x: 0.84, y: 0.2, size: 1.2, tint: SKY },
+  { at: 18.2, x: 0.5, y: 0.13, size: 1.6, tint: GOLD },
+  { at: 18.3, x: 0.14, y: 0.22, size: 1.2, tint: PINK },
+  { at: 18.4, x: 0.86, y: 0.22, size: 1.2, tint: MINT },
+  { at: 18.6, x: 0.32, y: 0.08, size: 1.1, tint: ROSE },
+  { at: 18.7, x: 0.7, y: 0.08, size: 1.1, tint: SKY }
+];
+
+function drawFireworks(t) {
+  const plot = (x, y, ch, cr, cg, cb, k, shine) => {
+    const c = Math.floor(x / CW);
+    const r = Math.floor(y / CH);
+    if (c < 0 || c >= COLS || r < 0 || r >= ROWS || k < 0.07) return;
+    put(r * COLS + c, ch, cr * k, cg * k, cb * k, -8, shine);
+  };
+  FIREWORKS.forEach((f, n) => {
+    const age = t - f.at;
+    if (age < 0 || age > 2.2) return;
+    const x = f.x * W;
+    const y = f.y * H;
+    const [fr, fg, fb] = f.tint;
+    const soft = f.at > 17.3 ? 0.72 : 1;
+    if (age < 0.5) {
+      const rise = ease(age / 0.5);
+      for (let j = 0; j < 7; j++) plot(x, y + (1 - rise) * H * 0.35 + j * CH, j ? ":" : "|", fr, fg, fb, 1 - j * 0.13, 1);
+      return;
+    }
+    const p = (age - 0.5) / 1.7;
+    const fade = Math.min(1, (1 - p) * 1.8);
+    if (p < 0.14) {
+      const flash = S * 0.085 * f.size * (1 - p * 5);
+      for (let dy = -flash; dy <= flash; dy += CH)
+        for (let dx = -flash; dx <= flash; dx += CW)
+          if (Math.hypot(dx, dy) <= flash) plot(x + dx, y + dy, "@", 255, 250, 225, 1, 1.6 * soft);
+    }
+    const count = Math.round(60 * f.size);
+    for (let j = 0; j < count; j++) {
+      const a = (j / count) * TAU + hash(n, 7);
+      const far = S * f.size * [0.27, 0.19, 0.11][j % 3] * (0.88 + 0.24 * hash(j, n));
+      const twinkle = p > 0.5 ? 0.45 + 0.55 * hash(j, Math.floor(t * 14)) : 1;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      for (let q = 0; q < 6; q++) {
+        const back = Math.max(0, p - q * 0.035);
+        const d = far * (1 - (1 - back) ** 4);
+        const drop = S * 0.13 * back * back;
+        const hot = q || p > 0.3 ? 0 : 1 - p / 0.3;
+        plot(x + cos * d, y + sin * d + drop, q > 3 ? "." : q ? "+" : "*", fr + (255 - fr) * hot, fg + (255 - fg) * hot, fb + (255 - fb) * hot, soft * fade * twinkle * (1 - q * 0.13), 1.5 * soft);
+      }
+    }
+  });
+}
+
+const SLEIGH = 0.58;
+const spriteCv = document.createElement("canvas");
+const spriteCtx = spriteCv.getContext("2d", { willReadFrequently: true });
+
+function sleighPath(u) {
+  const L = S * SLEIGH;
+  const x = -L * 0.6 + (W + L * 1.2) * u;
+  const y = H * 0.05 + Math.min(H * 0.2, S * 0.42) * (1 - u) ** 1.6 + S * 0.1 + Math.sin(u * 9) * S * 0.015;
+  return [x, y];
+}
+
+function paintSleigh(g, t) {
+  const line = (color, width, ...pts) => {
+    g.strokeStyle = color;
+    g.lineWidth = width;
+    g.beginPath();
+    pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+    g.stroke();
+  };
+  const oval = (color, x, y, rx, ry, turn = 0) => {
+    g.fillStyle = color;
+    g.beginPath();
+    g.ellipse(x, y, rx, ry, turn, 0, TAU);
+    g.fill();
+  };
+  g.lineCap = g.lineJoin = "round";
+
+  line("#e0b04a", 1.3, [-14, 5], [10, 4], [38, 4]);
+  [12, 38].forEach((x, n) => {
+    const run = t * 11 + n * 1.7;
+    [[-6, 0], [-4, 2.6], [5, 1.2], [7, 3.8]].forEach(([lx, ph], k) => {
+      const sw = Math.sin(run + ph) * 4;
+      line(k % 2 ? "#a86a35" : "#7d4c25", 1.9, [x + lx, 9], [x + lx + sw * 0.5, 14], [x + lx + sw - 1, 18.5]);
+    });
+    oval("#b97a40", x, 7, 9, 4.4);
+    oval("#f3e6d0", x - 9, 4.5, 2, 1.6);
+    line("#b97a40", 4.2, [x + 6, 5], [x + 10.5, -2]);
+    oval("#c98a4e", x + 13, -3.5, 4.2, 2.5, 0.25);
+    line("#ffd76a", 1.4, [x + 10.5, -5.5], [x + 8.5, -10], [x + 9.5, -14.5]);
+    line("#ffd76a", 1.4, [x + 8.5, -10], [x + 5, -12.5]);
+    line("#ffd76a", 1.4, [x + 11.5, -5.5], [x + 13, -9.5], [x + 15.5, -13]);
+    line("#e63b35", 2.2, [x + 6.4, 1], [x + 10.4, 3.6]);
+    oval("#ffe48a", x + 9.8, 5, 1.5, 1.5);
+  });
+
+  oval("#9a6a3a", -41, 0, 8, 8.5);
+  oval("#ffd76a", -42, -8, 3, 1.8);
+  oval("#e8332e", -26, 2, 7, 9);
+  line("#ffffff", 2, [-26, -5], [-24, 9]);
+  g.fillStyle = "#d5241f";
+  g.beginPath();
+  g.moveTo(-54, -3);
+  g.bezierCurveTo(-54, 13, -49, 18, -42, 18);
+  g.lineTo(-20, 18);
+  g.bezierCurveTo(-12, 18, -11, 10, -12, 3);
+  g.lineTo(-18, 7);
+  g.lineTo(-42, 7);
+  g.bezierCurveTo(-48, 7, -49, 0, -54, -3);
+  g.fill();
+  line("#ffd76a", 1.8, [-54, -3], [-49, 4], [-42, 7], [-18, 7], [-12, 3]);
+  line("#ffd76a", 1.6, [-42, 18], [-42, 23]);
+  line("#ffd76a", 1.6, [-22, 18], [-22, 23]);
+  line("#ffe08a", 1.9, [-54, 23], [-15, 23], [-9, 20], [-8, 16]);
+
+  oval("#ffcfa3", -24, -9, 4.4, 4.4);
+  oval("#ffffff", -22.8, -4.6, 5, 4);
+  g.fillStyle = "#e8332e";
+  g.beginPath();
+  g.moveTo(-29.5, -12);
+  g.lineTo(-19, -12.5);
+  g.quadraticCurveTo(-25, -22, -34, -18);
+  g.fill();
+  line("#ffffff", 2.4, [-29.5, -12], [-19, -12.6]);
+  oval("#ffffff", -34.5, -17.5, 2.2, 2.2);
+  const wave = Math.sin(t * 7) * 2.5;
+  line("#e8332e", 3.4, [-22, 0], [-15, -5], [-13 + wave, -11]);
+  oval("#ffffff", -13 + wave, -13, 2.2, 2);
+}
+
+function drawTrail(t) {
+  if (t < T_SLEIGH[0] || t > T_SLEIGH[1] + 0.2) return;
+  const u = (t - T_SLEIGH[0]) / (T_SLEIGH[1] - T_SLEIGH[0]);
+  for (let j = 0; j < 160; j++) {
+    const lag = (j / 160) * 0.38;
+    if (u - lag < 0) break;
+    const [x, y] = sleighPath(u - lag);
+    const c = Math.floor((x - S * 0.27 + (hash(j, 21) - 0.5) * S * 0.06) / CW);
+    const r = Math.floor((y + S * (0.1 + (hash(j, 22) - 0.5) * (0.04 + lag * 0.25))) / CH);
+    if (c < 0 || c >= COLS || r < 0 || r >= ROWS) continue;
+    const k = (1 - lag / 0.38) * (0.55 + 0.45 * hash(j, Math.floor(t * 10)));
+    if (k > 0.08 && depth[r * COLS + c] < -1) put(r * COLS + c, j % 3 ? "*" : "+", 255 * k, 222 * k, 130 * k, -7, 1);
+  }
+}
+
+const DROPS = Array.from({ length: 9 }, (_, i) => ({
+  u: 0.18 + i * 0.075,
+  box: ["#ee3f38", "#4a7dff", "#f4f5fa", "#36c46a"][i % 4],
+  tie: ["#ffe07a", "#ffffff", "#ee3f38", "#ffe07a"][i % 4],
+  spin: hash(i, 51) * 4 - 2,
+  drift: hash(i, 52) - 0.5
+}));
+
+function paintDrops(g, t) {
+  const sea = Y0 + S * 1.02;
+  for (const d of DROPS) {
+    const age = t - (T_SLEIGH[0] + d.u * (T_SLEIGH[1] - T_SLEIGH[0]));
+    if (age < 0 || age > 2.6) continue;
+    const [x0, y0] = sleighPath(d.u);
+    const x = x0 - S * 0.18 + S * (0.16 * (1 - Math.exp(-age * 2)) + d.drift * 0.16 * age);
+    const y = y0 + S * (0.05 + 0.12 * age + 0.2 * age * age);
+    const w = S * 0.023 * Math.min(1, 0.4 + age * 3) * clamp((sea - y) / (S * 0.08));
+    if (w <= 0) continue;
+    g.save();
+    g.translate(x, y);
+    g.rotate(d.spin * age);
+    g.fillStyle = d.box;
+    g.fillRect(-w, -w, w * 2, w * 2);
+    g.fillStyle = d.tie;
+    g.fillRect(-w * 0.28, -w, w * 0.56, w * 2);
+    g.fillRect(-w, -w * 0.28, w * 2, w * 0.56);
+    g.beginPath();
+    g.ellipse(-w * 0.5, -w * 1.3, w * 0.55, w * 0.38, 0.5, 0, TAU);
+    g.ellipse(w * 0.5, -w * 1.3, w * 0.55, w * 0.38, -0.5, 0, TAU);
+    g.fill();
+    g.restore();
+  }
+}
+
+function drawSleigh(t) {
+  sprite = null;
+  if (t < T_SLEIGH[0] || t >= T_END) return;
+  const u = ramp(t, T_SLEIGH);
+  const cw = CW / 2;
+  const ch = CH / 2;
+  const cols = COLS * 2;
+  const rows = ROWS * 2;
+  if (spriteCv.width !== cols || spriteCv.height !== rows) {
+    spriteCv.width = cols;
+    spriteCv.height = rows;
+  }
+  const [x, y] = sleighPath(u);
+  const [x2, y2] = sleighPath(u + 0.01);
+  const size = (S * SLEIGH) / 112;
+  const g = spriteCtx;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, cols, rows);
+  g.scale(1 / cw, 1 / ch);
+  paintDrops(g, t);
+  g.translate(x, y);
+  g.rotate(Math.atan2(y2 - y, x2 - x) * 0.75);
+  g.scale(size, size);
+  if (t < T_SLEIGH[1]) paintSleigh(g, t);
+  sprite = g.getImageData(0, 0, cols, rows).data;
+  for (let i = 0; i < cols * rows; i++) {
+    if (!sprite[i * 4 + 3]) continue;
+    const z = depth[(Math.floor(i / cols) >> 1) * COLS + ((i % cols) >> 1)];
+    if (z >= -1 && z < 9) sprite[i * 4 + 3] = 0;
+  }
+}
+
+const colX = c => ((c + 0.5) * CW - CX) / S;
+const rowY = r => ((r + 0.5) * CH - Y0) / S;
+
+function drawSea(t) {
+  const on = ease(ramp(t, T_SEA)) * (1 - ramp(t, [T_END, SECS]));
+  if (on <= 0) return;
+  for (let r = 0; r < ROWS; r++) {
+    const y = rowY(r) - 0.9;
+    if (y <= 0.01) continue;
+    const far = 0.32 / (y + 0.05);
+    const wave = r - Math.floor(t * 3);
+    for (let c = 0; c < COLS; c++) {
+      const x = colX(c);
+      const cell = Math.floor(x * far * 40 + 500);
+      const h = hash(cell, wave);
+      if (h < 0.35) continue;
+      const roll = 0.65 + 0.35 * Math.sin(x * far * 7 + far * 10 - t * 2);
+      const k = on * roll * clamp(y * 6, 0.25, 1);
+      const warm = on * Math.exp(-((x / 0.4) ** 2)) * ramp(t, T_TREE) * 26;
+      put(r * COLS + c, LETTERS[Math.floor(hash(cell * 31 + c, wave) * 26)], 42 * k + warm * 0.4, 62 * k + warm, 128 * k, -9, 0.05);
+    }
+  }
+}
+
+function drawSnow(t, front) {
+  const looks = [
+    { v: 0.035, ch: ".", l: 105 },
+    { v: 0.07, ch: "*", l: 165 },
+    { v: 0.13, ch: "+", l: 245 }
+  ];
+  for (const f of flakes) {
+    if ((f.layer === 2) !== front) continue;
+    const k = looks[f.layer];
+    const y = (f.y + t * k.v) % 1;
+    const x = (f.x + Math.sin(t * 0.7 + f.p) * 0.012 + 1) % 1;
+    const i = Math.floor(y * ROWS) * COLS + Math.floor(x * COLS);
+    const l = k.l * (0.65 + 0.35 * Math.sin(t * 4 + f.p));
+    put(i, k.ch, l, l, l * 1.03, depth[i] >= -1 ? depth[i] : 9, 0.12);
+  }
+}
+
+const TIERS = [
+  { top: 0, bot: 0.4, r0: 0, r1: 0.27 },
+  { top: 0.26, bot: 0.7, r0: 0.08, r1: 0.4 },
+  { top: 0.54, bot: 1, r0: 0.13, r1: 0.52 }
+];
+const radius = (k, h) => {
+  const a = TIERS[k];
+  return a.r0 + (a.r1 - a.r0) * Math.max(0, (h - a.top) / (a.bot - a.top));
+};
+
+function hitTree(x, y) {
+  let best = null;
+  for (let k = 0; k < 3; k++) {
+    let z = 0;
+    let h = y;
+    let r = 0;
+    for (let n = 0; n < 4; n++) {
+      r = radius(k, h);
+      z = Math.sqrt(Math.max(0, r * r - x * x));
+      h = y - TILT * z;
+    }
+    if (Math.abs(x) > r || h < TIERS[k].top || h > TIERS[k].bot) continue;
+    if (!best || z > best.z) best = { k, z, h, r };
+  }
+  return best;
+}
+
+function mapTree() {
+  const list = [];
+  for (let r = ROWS - 1; r >= 0; r--) {
+    const y = rowY(r);
+    if (y < 0 || y > 1.1) continue;
+    for (let c = 0; c < COLS; c++) {
+      const x = colX(c);
+      if (Math.abs(x) > 0.54) continue;
+      const p = hitTree(x, y);
+      if (!p) continue;
+      const tier = TIERS[p.k];
+      const face = Math.atan2(x, p.z);
+      const above = p.k ? p.h - TIERS[p.k - 1].bot : 1;
+      const line = Math.floor((p.h * S) / CH);
+      list.push({
+        i: r * COLS + c,
+        r,
+        k: p.k,
+        z: p.z,
+        h: p.h,
+        turn: face / TAU,
+        slots: Math.max(6, (TAU * p.r * S) / CW),
+        line,
+        mark: line + p.k * 97,
+        u: (p.h - tier.top) / (tier.bot - tier.top),
+        light: clamp(-0.5 * Math.sin(face) + 0.72 * Math.cos(face) + 0.2),
+        shade: above > -0.02 && above < 0.075 ? 0.32 + clamp(above) * 5 : 1,
+        v: (1 - p.h) * TURNS
+      });
+    }
+  }
+  return list;
+}
+
+function drawTree(t, rot) {
+  if (t < T_TREE[0]) return;
+  const span = T_TREE[1] - T_TREE[0] - 0.9;
+  const lights = ramp(t, T_LIGHTS);
+  const shift = rot / TAU;
+  for (const p of tree) {
+    let turn = p.turn - shift;
+    turn -= Math.floor(turn);
+    if (p.u > 0.93 && p.u > 1 - 0.07 * hash(Math.floor(turn * 60), p.k)) continue;
+    const place = Math.floor(turn * p.slots);
+    const seed = hash(place, p.mark);
+    const age = t - T_TREE[0] - (1 - p.h) * span - seed * 0.5;
+    if (age < 0) continue;
+
+    const k = clamp(p.light * p.shade * (0.72 + 0.4 * seed));
+    let cr = 6 + 116 * k;
+    let cg = 58 + 182 * k;
+    let cb = 26 + 66 * k;
+    let ch = WORD[(place + p.line * 5) % WORD.length];
+    let shine = 0.3 * k;
+    if (p.u > 0.9) {
+      const snow = 0.35 + 0.6 * p.light;
+      cr += (238 - cr) * snow;
+      cg += (246 - cg) * snow;
+      cb += (255 - cb) * snow;
+      shine = 0.25;
+    }
+
+    if (lights > 0) {
+      const n = Math.round(p.v - turn);
+      const along = (n + turn) / TURNS;
+      if (Math.abs(p.v - turn - n) < 0.085 && along >= 0 && along <= lights) {
+        const id = Math.floor(along * BULBS);
+        const tw = 0.6 + 0.4 * Math.sin(t * 6 + hash(id, 5) * TAU);
+        const b = tw * (0.45 + 0.55 * p.light);
+        cr = 150 + 105 * b;
+        cg = 92 + 132 * b;
+        cb = 20 + 100 * b;
+        ch = id % 2 ? "o" : "*";
+        shine = 0.75 * tw;
+      }
+    }
+
+    let i = p.i;
+    if (age < 0.7) {
+      const white = 1 - ramp(age, [0.25, 0.7]);
+      cr += (255 - cr) * white;
+      cg += (255 - cg) * white;
+      cb += (255 - cb) * white;
+      const fall = Math.round((1 - ease(clamp(age / 0.35))) * 2);
+      if (p.r + fall < ROWS) i += fall * COLS;
+    }
+    put(i, ch, cr, cg, cb, p.z, shine);
+  }
+}
+
+function drawTrunk(t) {
+  const up = ease(ramp(t, T_TRUNK));
+  for (let r = 0; r < ROWS && up > 0; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const x = colX(c);
+      if (Math.abs(x) > 0.055) continue;
+      const z = Math.sqrt(0.055 ** 2 - x * x);
+      const h = rowY(r) - TILT * z;
+      if (h > 1.17 || h < 1.17 - 0.3 * up) continue;
+      const k = 0.55 + 0.45 * clamp(0.5 - x * 9);
+      put(r * COLS + c, LETTERS[Math.floor(hash(c, r) * 26)], 168 * k, 104 * k, 46 * k, z, 0.15);
+    }
+  }
+}
+
+function eachCell(x, y, half, fn) {
+  const c0 = Math.floor((CX + (x - half) * S) / CW);
+  const c1 = Math.ceil((CX + (x + half) * S) / CW);
+  const r0 = Math.floor((Y0 + (y - half) * S) / CH);
+  const r1 = Math.ceil((Y0 + (y + half) * S) / CH);
+  for (let r = Math.max(0, r0); r <= Math.min(ROWS - 1, r1); r++)
+    for (let c = Math.max(0, c0); c <= Math.min(COLS - 1, c1); c++)
+      fn(r * COLS + c, colX(c) - x, rowY(r) - y);
+}
+
+const ORNAMENTS = Array.from({ length: 21 }, (_, i) => {
+  const k = i < 4 ? 0 : i < 11 ? 1 : 2;
+  const u = 0.45 + 0.4 * hash(i, 11);
+  const h = TIERS[k].top + (TIERS[k].bot - TIERS[k].top) * u;
+  return { k, h, a: i * 2.4, tint: i % 3 === 2 ? [255, 205, 70] : [255, 62, 48] };
+});
+
+function drawOrnaments(t, rot) {
+  ORNAMENTS.forEach((o, n) => {
+    const start = T_ORN[0] + ((T_ORN[1] - T_ORN[0] - 0.4) * n) / ORNAMENTS.length;
+    const size = 0.027 * pop(ramp(t, [start, start + 0.4]));
+    const r = radius(o.k, o.h);
+    const z = Math.cos(o.a + rot) * r;
+    if (t < start || z < 0.02) return;
+    eachCell(Math.sin(o.a + rot) * r, o.h + TILT * z, 0.04, (i, dx, dy) => {
+      const d = Math.hypot(dx, dy) / size;
+      if (d > 1 || depth[i] > z + 0.04) return;
+      const k = clamp(1.05 - 0.4 * Math.hypot(dx / size + 0.4, dy / size + 0.4));
+      put(i, d < 0.6 ? "@" : "o", ...o.tint.map(v => v * k), z + 0.02, 0.8);
+    });
+  });
+}
+
+const GIFTS = [
+  { a: 0.3, box: [235, 58, 52], tie: [255, 220, 110] },
+  { a: 1.9, box: [66, 112, 250], tie: [255, 220, 110] },
+  { a: 3.4, box: [236, 238, 246], tie: [235, 58, 52] },
+  { a: 5.0, box: [235, 58, 52], tie: [240, 244, 255] }
+];
+
+function drawGifts(t, rot) {
+  GIFTS.forEach((g, n) => {
+    const start = T_GIFT[0] + n * 0.5;
+    if (t < start) return;
+    const w = 0.075 * pop(ramp(t, [start, start + 0.5]));
+    const a = g.a + rot;
+    const gx = Math.sin(a) * 0.53;
+    const gz = Math.cos(a) * 0.53;
+    const sin = Math.sin(a + 0.5);
+    const cos = Math.cos(a + 0.5);
+    const top = 1.17 - w * 1.8;
+    const base = top + TILT * gz;
+    eachCell(gx, base + w * 0.6, 0.2, (i, dx, dyc) => {
+      const y = dyc + w * 0.6;
+      let near = Infinity;
+      let side = 0;
+      const slab = (o, d, id) => {
+        if (Math.abs(d) < 1e-4) {
+          if (Math.abs(o) > w) near = -Infinity;
+          return;
+        }
+        const s = (Math.sign(d) * w - o) / d;
+        if (s < near) {
+          near = s;
+          side = id;
+        }
+      };
+      slab(dx * cos, sin, 1);
+      slab(-dx * sin, cos, 2);
+      const inside = s => Math.abs(dx * cos + s * sin) <= w * 1.01 && Math.abs(-dx * sin + s * cos) <= w * 1.01;
+      const color = (c, k) => c.map(v => v * k);
+      let s = near;
+      let tie = false;
+      let k = 0.72;
+      if (Number.isFinite(s) && inside(s) && y - TILT * s >= 0 && y - TILT * s <= w * 1.8) {
+        const q = side === 1 ? -dx * sin + s * cos : dx * cos + s * sin;
+        tie = Math.abs(q) < w * 0.2 || Math.abs(y - TILT * s - w * 0.9) < w * 0.17;
+        k = side === 1 ? 0.7 : 0.95;
+      } else {
+        s = y / TILT;
+        const bow = Math.hypot(Math.abs(dx) - w * 0.32, (y + w * 0.22) * 1.3) < w * 0.32;
+        if (bow) {
+          if (depth[i] < gz) put(i, "&", ...g.tie, gz, 0.5);
+          return;
+        }
+        if (!inside(s)) return;
+        tie = Math.abs(dx * cos + s * sin) < w * 0.2 || Math.abs(-dx * sin + s * cos) < w * 0.2;
+        k = 1;
+      }
+      if (depth[i] > gz + s) return;
+      const ch = tie ? "#" : LETTERS[Math.floor(hash(i, n) * 26)];
+      put(i, ch, ...color(tie ? g.tie : g.box, k), gz + s, 0.42);
+    });
+  });
+}
+
+function drawStar(t) {
+  if (t < T_STAR[0]) return;
+  const grow = pop(ramp(t, [T_STAR[0], T_STAR[0] + 0.5]));
+  const burst = ease(ramp(t, T_STAR));
+  const pulse = 0.85 + 0.15 * Math.sin(t * 5);
+  eachCell(0, -0.025, 0.42, (i, dx, dy) => {
+    const d = Math.hypot(dx, dy);
+    const a = Math.atan2(dx, -dy);
+    const w = Math.abs((((a / TAU) * 5 + 0.5) % 1 + 1) % 1 - 0.5) * 2;
+    if (d < 0.078 * grow * (1 - 0.58 * w)) {
+      put(i, d < 0.03 ? "@" : "*", 255, 232 * pulse, 120 * pulse, 5, 1.1);
+      return;
+    }
+    const ray = Math.abs(Math.sin(a * 4 + 0.4)) * d;
+    const reach = 0.12 + 0.28 * burst;
+    if (ray < 0.012 && d < reach && depth[i] < 0) {
+      const k = (1 - d / reach) * (1 - 0.6 * burst) * pulse;
+      if (k > 0.08) put(i, d % 0.05 < 0.025 ? "+" : ".", 255 * k, 220 * k, 120 * k, -5, 0.6);
+    }
+  });
+}
+
+function smooth(src, dst, lines, count, lineStep, step, rad) {
+  const scale = 1 / (rad * 2 + 1);
+  for (let l = 0; l < lines; l++) {
+    for (let k = 0; k < 3; k++) {
+      const base = l * lineStep + k;
+      let sum = 0;
+      for (let j = 0; j < rad; j++) sum += src[base + j * step];
+      for (let j = 0; j < count; j++) {
+        if (j + rad < count) sum += src[base + (j + rad) * step];
+        if (j - rad - 1 >= 0) sum -= src[base + (j - rad - 1) * step];
+        dst[base + j * step] = sum * scale;
+      }
+    }
+  }
+}
+
+function drawGlow() {
+  const wide = COLS * 3;
+  smooth(glow, blur, ROWS, COLS, wide, 3, 3);
+  smooth(blur, glow, COLS, ROWS, 3, wide, 2);
+  smooth(glow, blur, ROWS, COLS, wide, 3, 2);
+  smooth(blur, glow, COLS, ROWS, 3, wide, 1);
+  for (let i = 0, a = 0, b = 0; i < glyph.length; i++, a += 4, b += 3) {
+    halo[a] = glow[b] * 0.85;
+    halo[a + 1] = glow[b + 1] * 0.85;
+    halo[a + 2] = glow[b + 2] * 0.85;
+  }
+}
+
+function drawGreeting(t) {
+  const on = t >= T_TEXT[0] && t < T_END;
+  const shown = on ? Math.floor(ramp(t, T_TEXT) * GREETING.length + 0.001) : 0;
+  const caret = on && t % 0.8 < 0.45 && shown < GREETING.length;
+  const key = shown + "/" + caret;
+  if (key === said) return;
+  const step = Math.min(W * 0.84, S * 1.1) / GREETING.length;
+  const wide = Math.ceil(step * (GREETING.length + 2));
+  const tall = Math.ceil(step * 3);
+  if (!said) {
+    say.width = wide;
+    say.height = tall;
+    say.style.width = `${wide / DPR}px`;
+    say.style.height = `${tall / DPR}px`;
+    say.style.left = `${(CX - wide / 2) / DPR}px`;
+    say.style.top = `${(Y0 + S * 1.305 - tall / 2) / DPR}px`;
+  }
+  said = key;
+  const x = sayCtx;
+  x.shadowBlur = 0;
+  x.clearRect(0, 0, wide, tall);
+  x.font = `800 ${step * 1.25}px ${FONT}`;
+  x.textAlign = "center";
+  x.textBaseline = "middle";
+  x.fillStyle = "#ffd75e";
+  x.shadowColor = "rgba(255,190,60,.8)";
+  x.shadowBlur = step * 0.6;
+  for (let i = 0; i < shown; i++) x.fillText(GREETING[i], (i + 1.5) * step, tall / 2);
+  x.shadowBlur = 0;
+  if (caret) x.fillRect((shown + 1) * step, tall / 2 - step * 0.6, step * 0.6, step * 1.2);
+}
+
+let hudAt = -1;
+function drawHud(t, rot, count) {
+  const beat = Math.floor(t * 12);
+  if (beat === hudAt) return;
+  hudAt = beat;
+  const deg = ((((rot * 360) / TAU) % 360) + 360) % 360;
+  const bulbs = t < T_END ? Math.round(ramp(t, T_LIGHTS) * BULBS) : 0;
+  $("clock").textContent = `t ${t.toFixed(2).padStart(5, "0")}s`;
+  $("rot").textContent = `rotation ${deg.toFixed(1)}°`;
+  $("lit").textContent = `lights ${bulbs}`;
+  $("cnt").textContent = `letters ${count.toLocaleString("en")}`;
+}
+
+function render(clock) {
+  const t = clock % SECS;
+  const rot = t * 0.55 + spin;
+  glyph.fill(0);
+  depth.fill(-9);
+  glow.fill(0);
+  drawSnow(clock, false);
+  drawSea(t);
+  if (t < SECS - 0.05) {
+    drawFireworks(t);
+    drawTrunk(t);
+    drawTree(t, rot);
+    drawOrnaments(t, rot);
+    drawGifts(t, rot);
+    drawStar(t);
+    drawTrail(t);
+  }
+  const gone = ramp(t, [T_END, SECS - 0.1]);
+  if (gone > 0) {
+    for (let i = 0; i < glyph.length; i++) {
+      if (depth[i] > -9 && hash(i, 3) < gone) {
+        glyph[i] = 0;
+        glow[i * 3] = glow[i * 3 + 1] = glow[i * 3 + 2] = 0;
+      }
+    }
+  }
+  drawSnow(clock, true);
+
+  let count = 0;
+  for (let i = 0, a = 0; i < glyph.length; i++, a += 4) {
+    const id = glyph[i];
+    cells[a + 3] = id;
+    if (!id) continue;
+    count++;
+    cells[a] = red[i];
+    cells[a + 1] = green[i];
+    cells[a + 2] = blue[i];
+  }
+  drawGlow();
+  drawSleigh(t);
+  drawGreeting(t);
+  drawHud(t, rot, count);
+
+  if (flat) {
+    paintFlat();
+    return;
+  }
+  send(0, COLS, ROWS, new Uint8Array(cells.buffer));
+  send(1, COLS, ROWS, new Uint8Array(halo.buffer));
+  if (sprite) send(3, COLS * 2, ROWS * 2, new Uint8Array(sprite.buffer));
+  gl.uniform1f(slot.flying, sprite ? 1 : 0);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+let grab = null;
+stage.addEventListener("pointerdown", e => {
+  grab = e.clientX;
+  stage.setPointerCapture(e.pointerId);
+});
+stage.addEventListener("pointermove", e => {
+  if (grab === null) return;
+  spin += (e.clientX - grab) * 0.012;
+  grab = e.clientX;
+  if (calm) render(17);
+});
+const release = () => { grab = null; };
+stage.addEventListener("pointerup", release);
+stage.addEventListener("pointercancel", release);
+
+let begin = performance.now();
+let last = 0;
+let gap = 1000 / 60;
+let late = 0;
+function loop(now) {
+  requestAnimationFrame(loop);
+  const wait = now - last;
+  if (wait < gap - 4) return;
+  last = now;
+  if (gap < 20) {
+    late = wait > 24 && wait < 250 ? late + 1 : Math.max(0, late - 0.5);
+    if (late > 20) gap = 1000 / 30;
+  }
+  render(Math.max(0, now - begin) / 1000);
+}
+
+cv.addEventListener("webglcontextlost", e => e.preventDefault());
+cv.addEventListener("webglcontextrestored", () => {
+  setupGL();
+  resize();
+});
+
+$("who").textContent = HANDLE;
+if (!gl || !setupGL()) {
+  setupFlat();
+  gap = 1000 / 30;
+}
+resize();
+render(calm ? 17 : 0);
+$("help").remove();
+new ResizeObserver(() => {
+  resize();
+  render(calm ? 17 : Math.max(0, performance.now() - begin) / 1000);
+}).observe(stage);
+
+const face = document.createElement("link");
+face.rel = "stylesheet";
+face.href = "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;800&display=swap";
+face.onload = () => {
+  if (!document.fonts) return;
+  document.fonts.load(`800 16px ${FONT}`).then(() => {
+    makeAtlas();
+    said = "";
+    if (calm) render(17);
+  }).catch(() => {});
+};
+document.head.append(face);
+if (!calm) requestAnimationFrame(loop);
+window.treeFrame = render;
+}
+</script>
+</body>
+</html>
